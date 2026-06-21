@@ -1,0 +1,30 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shuttle-backend
+    restart: unless-stopped
+    environment:
+      - PORT=8539
+      - DB_PATH=/app/data/shuttle.db
+      - JWT_SECRET=commuter-shuttle-production-secret-key-2024
+    volumes:
+      - shuttle-data:/app/data
+    expose:
+      - "8539"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: shuttle-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8538:80"
+
+volumes:
+  shuttle-data:
+    driver: local

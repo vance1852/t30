@@ -1,0 +1,12 @@
+*.exe
+*.dll
+*.so
+*.dylib
+data/
+*.db
+*.db-journal
+node_modules/
+dist/
+.git
+.gitignore
+README.md
