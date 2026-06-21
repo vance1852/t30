@@ -57,18 +57,54 @@ func RunAutoSchedule(date string) (*ScheduleResult, error) {
 		PreferenceTotal: len(demands),
 	}
 
+	shiftCounts := make(map[uint]int)
+	for _, s := range shifts {
+		shiftCounts[s.ID] = 0
+	}
+
 	shiftDemandMap := make(map[uint][]models.EmployeeDemand)
 	for _, shift := range shifts {
 		shiftDemandMap[shift.ID] = []models.EmployeeDemand{}
 	}
 
+	assignedDemands := make(map[uint]bool)
 	var unassigned []models.EmployeeDemand
-	for _, demand := range demands {
-		bestShift, _ := findBestShift(demand, shifts)
-		if bestShift != nil {
-			shiftDemandMap[bestShift.ID] = append(shiftDemandMap[bestShift.ID], demand)
-		} else {
-			unassigned = append(unassigned, demand)
+
+	for {
+		bestScore := -1.0
+		bestDemandIdx := -1
+		bestShiftIdx := -1
+		for di := range demands {
+			if assignedDemands[demands[di].ID] {
+				continue
+			}
+			for si := range shifts {
+				shift := &shifts[si]
+				if shift.ShiftType != demands[di].ShiftType && demands[di].ShiftType != "" {
+					continue
+				}
+				if shiftCounts[shift.ID] >= shift.Vehicle.TotalSeats {
+					continue
+				}
+				sc := scoreShift(demands[di], shift, shiftCounts[shift.ID])
+				if sc > bestScore {
+					bestScore = sc
+					bestDemandIdx = di
+					bestShiftIdx = si
+				}
+			}
+		}
+		if bestScore < 0 {
+			break
+		}
+		shiftDemandMap[shifts[bestShiftIdx].ID] = append(shiftDemandMap[shifts[bestShiftIdx].ID], demands[bestDemandIdx])
+		shiftCounts[shifts[bestShiftIdx].ID]++
+		assignedDemands[demands[bestDemandIdx].ID] = true
+	}
+
+	for _, d := range demands {
+		if !assignedDemands[d.ID] {
+			unassigned = append(unassigned, d)
 		}
 	}
 
@@ -174,7 +210,7 @@ func RunAutoSchedule(date string) (*ScheduleResult, error) {
 	return result, nil
 }
 
-func findBestShift(demand models.EmployeeDemand, shifts []models.Shift) (*models.Shift, []*models.Shift) {
+func findBestShift(demand models.EmployeeDemand, shifts []models.Shift, shiftCounts map[uint]int) (*models.Shift, []*models.Shift) {
 	type scoredShift struct {
 		shift *models.Shift
 		score float64
@@ -186,7 +222,11 @@ func findBestShift(demand models.EmployeeDemand, shifts []models.Shift) (*models
 		if shift.ShiftType != demand.ShiftType && demand.ShiftType != "" {
 			continue
 		}
-		score := scoreShift(demand, shift)
+		count := 0
+		if shiftCounts != nil {
+			count = shiftCounts[shift.ID]
+		}
+		score := scoreShift(demand, shift, count)
 		if score > 0 {
 			scored = append(scored, scoredShift{shift, score})
 		}
@@ -206,7 +246,7 @@ func findBestShift(demand models.EmployeeDemand, shifts []models.Shift) (*models
 	return scored[0].shift, alts
 }
 
-func scoreShift(demand models.EmployeeDemand, shift *models.Shift) float64 {
+func scoreShift(demand models.EmployeeDemand, shift *models.Shift, assignedCount int) float64 {
 	var score float64 = 100
 	pickupStop, dropoffStop := getPickupDropoffStops(demand, shift)
 	if pickupStop == nil || dropoffStop == nil {
@@ -226,13 +266,16 @@ func scoreShift(demand models.EmployeeDemand, shift *models.Shift) float64 {
 		score += 20
 	}
 
-	assignedCount := getCurrentAssignedCount(shift.ID)
 	if shift.Vehicle != nil && assignedCount >= shift.Vehicle.TotalSeats {
-		score -= 50
+		return 0
 	} else if shift.Vehicle != nil {
 		loadRate := float64(assignedCount) / float64(shift.Vehicle.TotalSeats)
-		if loadRate < 0.5 {
-			score += 15
+		if loadRate >= 0.3 {
+			score += 30
+		} else if loadRate >= 0.1 {
+			score += 10
+		} else if assignedCount > 0 {
+			score += 5
 		}
 	}
 
@@ -480,6 +523,7 @@ func RunBaselineSchedule(date string) (*ScheduleResult, error) {
 				SeatLabel:     seats[seatIdx].label,
 				Status:        "confirmed",
 				BoardTime:     shift.DepartureTime,
+				Date:          shift.Date,
 			}
 			database.DB.Create(&assignment)
 			assignedCount++

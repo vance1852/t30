@@ -154,7 +154,10 @@ func GetShifts(c *gin.Context) {
 	date := c.Query("date")
 	shiftType := c.Query("shiftType")
 	var shifts []models.Shift
-	db := database.DB.Preload("Route").Preload("Vehicle").Preload("Assignments.Employee")
+	db := database.DB.Preload("Route").Preload("Vehicle").
+		Preload("Assignments", func(db *gorm.DB) *gorm.DB {
+			return db.Where("status = ?", "confirmed").Preload("Employee").Preload("Demand")
+		})
 	if routeId != "" {
 		db = db.Where("route_id = ?", routeId)
 	}
@@ -173,7 +176,13 @@ func GetShift(c *gin.Context) {
 	var shift models.Shift
 	if err := database.DB.Preload("Route.Stops", func(db *gorm.DB) *gorm.DB {
 		return db.Order("seq ASC")
-	}).Preload("Vehicle").Preload("Assignments.Employee").Preload("Assignments.Demand").Preload("WaitList.Employee").First(&shift, id).Error; err != nil {
+	}).Preload("Vehicle").
+		Preload("Assignments", func(db *gorm.DB) *gorm.DB {
+			return db.Where("status = ?", "confirmed").Preload("Employee").Preload("Demand")
+		}).
+		Preload("WaitList", func(db *gorm.DB) *gorm.DB {
+			return db.Where("status = ?", "waiting").Preload("Employee")
+		}).First(&shift, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "班次不存在"})
 		return
 	}

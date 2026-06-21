@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func GetStatistics(c *gin.Context) {
@@ -21,7 +22,11 @@ func GetStatistics(c *gin.Context) {
 	database.DB.Preload("Employee").Where("status = ?", "confirmed").Find(&assignments)
 
 	var shifts []models.Shift
-	database.DB.Preload("Vehicle").Preload("Assignments").Where("date = ?", date).Find(&shifts)
+	database.DB.Preload("Vehicle").
+		Preload("Assignments", func(db *gorm.DB) *gorm.DB {
+			return db.Where("status = ?", "confirmed")
+		}).
+		Where("date = ?", date).Find(&shifts)
 
 	loadRates := make([]map[string]interface{}, 0)
 	totalSeats := 0
@@ -31,10 +36,19 @@ func GetStatistics(c *gin.Context) {
 	maxEmptySeats := 0
 
 	for _, shift := range shifts {
-		occupied := len(shift.Assignments)
+		confirmed := 0
+		for _, a := range shift.Assignments {
+			if a.Status == "confirmed" {
+				confirmed++
+			}
+		}
+		occupied := confirmed
 		capacity := 0
 		if shift.Vehicle != nil {
 			capacity = shift.Vehicle.TotalSeats
+		}
+		if occupied > capacity {
+			occupied = capacity
 		}
 		loadRate := 0.0
 		if capacity > 0 {

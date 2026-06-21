@@ -41,22 +41,45 @@ func GetScheduleResult(c *gin.Context) {
 	}
 
 	var shifts []models.Shift
-	database.DB.Preload("Route").Preload("Vehicle").Preload("Assignments.Employee").
+	database.DB.Preload("Route").Preload("Vehicle").
+		Preload("Assignments", func(db *gorm.DB) *gorm.DB {
+			return db.Where("status = ?", "confirmed").Preload("Employee").Preload("Demand")
+		}).
 		Where("date = ?", date).Find(&shifts)
 
-	result := &scheduler.ScheduleResult{}
+	var totalDemands int64
+	database.DB.Model(&models.EmployeeDemand{}).Where("status = ?", "active").Count(&totalDemands)
+
+	var waitListCount int64
+	database.DB.Model(&models.WaitListEntry{}).Where("date = ? AND status = ?", date, "waiting").Count(&waitListCount)
+
+	result := &scheduler.ScheduleResult{
+		PreferenceTotal: int(totalDemands),
+		TotalWaitList:   int(waitListCount),
+	}
 	totalLoad := 0.0
 	activeCount := 0
 
-	for _, shift := range shifts {
+	for si := range shifts {
+		shift := &shifts[si]
+		confirmed := make([]models.Assignment, 0, len(shift.Assignments))
+		for _, a := range shift.Assignments {
+			if a.Status == "confirmed" {
+				confirmed = append(confirmed, a)
+			}
+		}
+		shift.Assignments = confirmed
+
 		detail := scheduler.ShiftScheduleDetail{
 			ShiftID:    shift.ID,
 			ShiftName:  shift.Name,
-			TotalSeats: 0,
 			UsedSeats:  len(shift.Assignments),
 		}
 		if shift.Vehicle != nil {
 			detail.TotalSeats = shift.Vehicle.TotalSeats
+			if detail.UsedSeats > detail.TotalSeats {
+				detail.UsedSeats = detail.TotalSeats
+			}
 			if detail.TotalSeats > 0 {
 				detail.LoadRate = float64(detail.UsedSeats) / float64(detail.TotalSeats)
 				totalLoad += detail.LoadRate
@@ -66,12 +89,31 @@ func GetScheduleResult(c *gin.Context) {
 		if detail.UsedSeats == 0 {
 			result.EmptyShifts++
 		}
+		for _, a := range shift.Assignments {
+			if a.Demand != nil && a.Demand.SeatPreference != "" && a.Demand.SeatPreference != "any" {
+				pref := a.Demand.SeatPreference
+				if shift.Vehicle != nil {
+					isWindow := a.SeatCol == 0 || a.SeatCol == shift.Vehicle.SeatCols-1
+					mid := shift.Vehicle.SeatCols / 2
+					isAisle := a.SeatCol == mid-1 || a.SeatCol == mid
+					if (pref == "window" && isWindow) || (pref == "aisle" && isAisle) {
+						result.PreferenceMet++
+					}
+				}
+			} else {
+				result.PreferenceMet++
+			}
+		}
 		result.TotalAssigned += detail.UsedSeats
 		result.Details = append(result.Details, detail)
 	}
 
 	if activeCount > 0 {
 		result.AvgLoadRate = totalLoad / float64(activeCount)
+	}
+	result.TotalUnassigned = int(totalDemands) - result.TotalAssigned
+	if result.TotalUnassigned < 0 {
+		result.TotalUnassigned = 0
 	}
 
 	c.JSON(http.StatusOK, result)
@@ -153,6 +195,7 @@ func MoveEmployee(c *gin.Context) {
 		"pickup_stop_id":  pickup,
 		"dropoff_stop_id": dropoff,
 		"board_time":      targetShift.DepartureTime,
+		"date":            targetShift.Date,
 	})
 
 	c.JSON(http.StatusOK, gin.H{"message": "调整成功", "assignment": assignment})

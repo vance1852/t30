@@ -36,28 +36,30 @@
               :key="s.id"
               :name="String(s.id)">
               <template #title>
-                <div style="display:flex; justify-content:space-between; width:100%; padding-right:20px">
-                  <span>
+                <div class="shift-title-bar">
+                  <span class="shift-title-left">
                     <el-tag size="small" :type="s.isExtra ? 'warning' : ''" style="margin-right:8px">{{ s.isExtra ? '加班' : (s.shiftType === 'morning' ? '早' : '晚') }}</el-tag>
                     <b>{{ s.name }}</b> - {{ s.departureTime }}
                   </span>
-                  <span>
-                    <el-progress :percentage="loadRatePct(s)" :stroke-width="8" style="width:140px" />
+                  <span class="shift-title-right">
+                    <span class="seat-count">{{ s.assignments?.length || 0 }} / {{ s.vehicle?.totalSeats || 0 }}</span>
+                    <el-progress :percentage="loadRatePct(s)" :stroke-width="8" class="shift-progress" />
                   </span>
                 </div>
               </template>
               <div
                 class="shift-employees drop-target"
-                :class="{'drag-over': dragOverShiftId === s.id}"
-                @dragover.prevent="dragOverShiftId = s.id"
-                @dragleave="dragOverShiftId = null"
+                :class="{'drag-over': dragOverShiftId === s.id, 'drag-shake': dragOverShiftId === s.id && !canDrop(s.id)}"
+                @dragover.prevent="onDragOver(s.id, $event)"
+                @dragleave="onDragLeave(s.id)"
                 @drop="handleDrop(s.id)">
                 <div
                   v-for="a in s.assignments"
                   :key="a.id"
                   class="employee-chip"
+                  :class="{'dragging': draggingAssignment?.id === a.id}"
                   draggable="true"
-                  @dragstart="startDrag(a)"
+                  @dragstart="startDrag(a, $event)"
                   @dragend="endDrag()">
                   <el-avatar :size="28" style="background:#409EFF">{{ a.employee?.name?.[0] || '?' }}</el-avatar>
                   <div style="flex:1">
@@ -73,7 +75,9 @@
                     </template>
                   </el-dropdown>
                 </div>
-                <el-empty v-if="!s.assignments?.length" description="此班次暂无人员" :image-size="60" />
+                <div v-if="!s.assignments?.length" class="shift-empty">
+                  <el-empty description="此班次暂无人员" :image-size="60" />
+                </div>
               </div>
             </el-collapse-item>
           </el-collapse>
@@ -175,7 +179,7 @@ const selectedAssignment = ref(null)
 const hoverSeat = ref(null)
 const draggingAssignment = ref(null)
 const dragOverShiftId = ref(null)
-const route = ref(null)
+const moveLoading = ref(false)
 
 const shiftsFiltered = computed(() => {
   if (!shiftTypeFilter.value) return shifts.value
@@ -215,10 +219,12 @@ function isWindow(r, c) {
 function seatClass(r, c) {
   const a = getAssignmentAt(r, c)
   const sel = selectedAssignment.value
+  const isSel = sel && sel.seatRow === r && sel.seatCol === c && sel.shiftId === currentShift.value?.id
   return {
     available: !a,
     occupied: !!a,
     window: isWindow(r, c) && !!a,
+    selected: isSel,
   }
 }
 function selectSeat(r, c) {
@@ -262,37 +268,91 @@ async function runScheduling(mode) {
     )
     const res = await api.post('/scheduling/run', null, { params: { date: date.value, mode } })
     scheduleResult.value = res.data
-    ElMessage.success(mode === 'optimized' ? '优化排班完成' : '基线排班完成')
+    ElMessage.success(mode === 'optimized' ? `优化排班完成：已分配${res.data.totalAssigned}人，平均满载率${pct(res.data.avgLoadRate)}%` : `基线排班完成：已分配${res.data.totalAssigned}人，平均满载率${pct(res.data.avgLoadRate)}%`)
     await loadShifts()
   } catch(e) {}
   finally { scheduling.value = false }
 }
 
-function startDrag(a) { draggingAssignment.value = a }
-function endDrag() { draggingAssignment.value = null; dragOverShiftId.value = null }
+function startDrag(a, e) {
+  draggingAssignment.value = a
+  dragOverShiftId.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(a.id))
+  }
+}
+function endDrag() {
+  draggingAssignment.value = null
+  dragOverShiftId.value = null
+}
+function canDrop(shiftId) {
+  if (!draggingAssignment.value) return false
+  if (draggingAssignment.value.shiftId === shiftId) return false
+  const target = shifts.value.find(s => s.id === shiftId)
+  if (!target) return false
+  const cap = target.vehicle?.totalSeats || 0
+  const cur = target.assignments?.length || 0
+  if (cur >= cap) return false
+  return true
+}
+function onDragOver(shiftId, e) {
+  dragOverShiftId.value = shiftId
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = canDrop(shiftId) ? 'move' : 'none'
+  }
+}
+function onDragLeave(shiftId) {
+  if (dragOverShiftId.value === shiftId) {
+    dragOverShiftId.value = null
+  }
+}
 
 async function handleDrop(targetShiftId) {
   if (!draggingAssignment.value) return
-  if (draggingAssignment.value.shiftId === targetShiftId) {
+  const fromId = draggingAssignment.value.shiftId
+  if (fromId === targetShiftId) {
     endDrag()
     return
   }
+  if (!canDrop(targetShiftId)) {
+    ElMessage.error('目标班次已满员或无法调入')
+    endDrag()
+    return
+  }
+  if (moveLoading.value) return
+  moveLoading.value = true
   try {
+    const empName = draggingAssignment.value.employee?.name || '员工'
     await api.post('/assignments/move', {
       assignmentId: draggingAssignment.value.id,
       toShiftId: targetShiftId
     })
-    ElMessage.success('调班成功')
+    const target = shifts.value.find(s => s.id === targetShiftId)
+    ElMessage.success(`${empName} 已成功调班到 ${target?.name || '目标班次'}`)
     await loadShifts()
-  } catch(e) {}
-  endDrag()
+  } catch(e) {
+    const msg = e?.response?.data?.error || '调班失败，请重试'
+    ElMessage.error(msg)
+  } finally {
+    moveLoading.value = false
+    endDrag()
+  }
 }
 
 async function cancelAssignment(id) {
   await ElMessageBox.confirm('确定要取消该员工的座位？候补人员将自动补上', '提示', { type: 'warning' })
-  await api.post(`/assignments/${id}/cancel`)
-  ElMessage.success('已退订')
-  await loadShifts()
+  try {
+    const res = await api.post(`/assignments/${id}/cancel`)
+    if (res.data?.autoAssigned?.employee?.name) {
+      ElMessage.success(`已退订，候补人员 ${res.data.autoAssigned.employee.name} 已自动补位`)
+    } else {
+      ElMessage.success('已退订')
+    }
+    await loadShifts()
+  } catch(e) {
+    ElMessage.error(e?.response?.data?.error || '退订失败')
+  }
 }
 
 watch(activeShift, loadCurrentShiftDetail)
@@ -302,6 +362,42 @@ onMounted(loadShifts)
 </script>
 
 <style scoped>
+.shift-title-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding-right: 20px;
+  min-height: 32px;
+}
+.shift-title-left {
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+.shift-title-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 200px;
+  justify-content: flex-end;
+}
+.seat-count {
+  font-size: 12px;
+  color: #606266;
+  font-weight: normal;
+  white-space: nowrap;
+}
+.shift-progress {
+  width: 140px;
+  display: flex;
+  align-items: center;
+}
+:deep(.shift-progress .el-progress) {
+  display: flex;
+  align-items: center;
+}
+
 .shift-employees {
   display: flex;
   flex-wrap: wrap;
@@ -310,6 +406,15 @@ onMounted(loadShifts)
   min-height: 80px;
   border-radius: 6px;
   transition: all 0.2s;
+  align-items: flex-start;
+  align-content: flex-start;
+}
+.shift-empty {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 60px;
 }
 .employee-chip {
   display: flex;
@@ -321,12 +426,34 @@ onMounted(loadShifts)
   cursor: move;
   border: 1px solid #e4e7ed;
   transition: all 0.2s;
+  user-select: none;
 }
 .employee-chip:hover {
   box-shadow: 0 2px 8px rgba(0,0,0,0.1);
   border-color: #409EFF;
 }
+.employee-chip.dragging {
+  opacity: 0.4;
+  transform: scale(0.98);
+}
+.drag-shake {
+  animation: shake 0.4s ease-in-out;
+  border-color: #f56c6c !important;
+  background: #fef0f0 !important;
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
 .emp-name { font-size: 13px; font-weight: 500; color: #303133; }
 .emp-seat { font-size: 11px; color: #909399; }
 .assignment-detail { padding: 8px 0; }
+
+.seat.selected {
+  background: #67C23A !important;
+  color: #fff !important;
+  transform: scale(1.08);
+  box-shadow: 0 2px 8px rgba(103, 194, 58, 0.4);
+}
 </style>

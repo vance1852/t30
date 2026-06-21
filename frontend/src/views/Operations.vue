@@ -2,7 +2,7 @@
   <div>
     <div class="page-header">
       <h2 class="page-title">运营管理</h2>
-      <el-button type="primary" @click="showExtraShiftDialog()">
+      <el-button type="primary" @click="extraShiftDialog = true">
         <el-icon><Plus /></el-icon> 新增临时加班车
       </el-button>
     </div>

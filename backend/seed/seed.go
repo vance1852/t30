@@ -294,13 +294,29 @@ func seedShifts(date string) {
 	vIdx := 0
 
 	for _, route := range routes {
+		runes := []rune(route.Name)
+		cutIdx := len(runes)
+		for i, r := range runes {
+			if r == '(' || r == '（' {
+				cutIdx = i
+				break
+			}
+		}
+		shortRunes := runes
+		if cutIdx < len(runes) {
+			shortRunes = runes[:cutIdx]
+		}
+		if len(shortRunes) > 8 {
+			shortRunes = shortRunes[:8]
+		}
+		shortName := string(shortRunes)
 		if route.Direction == "morning" {
 			times := []string{"06:50", "07:10", "07:30", "07:50"}
 			for i, t := range times {
 				shift := models.Shift{
 					RouteID:       route.ID,
 					VehicleID:     vehicles[vIdx%len(vehicles)].ID,
-					Name:          fmt.Sprintf("%s-早%d", route.Name[:8], i+1),
+					Name:          fmt.Sprintf("%s-早%d", shortName, i+1),
 					ShiftType:     "morning",
 					DepartureTime: t,
 					Date:          date,
@@ -316,7 +332,7 @@ func seedShifts(date string) {
 				shift := models.Shift{
 					RouteID:       route.ID,
 					VehicleID:     vehicles[vIdx%len(vehicles)].ID,
-					Name:          fmt.Sprintf("%s-晚%d", route.Name[:8], i+1),
+					Name:          fmt.Sprintf("%s-晚%d", shortName, i+1),
 					ShiftType:     "evening",
 					DepartureTime: t,
 					Date:          date,
